@@ -14,6 +14,9 @@ Vormel2026 was built from the ground up as a two-part application: an Express ba
 - **Session results** — race, qualifying (Q1/Q2/Q3), and sprint results, with honest "not tracked" messaging for sessions the API doesn't cover (practice, sprint qualifying)
 - **Championship podium** — current top 3 drivers, styled as a real podium
 - **Full standings** — drivers and constructors, with team-colored rows
+- **Your own timezone** — race and session times are converted to the visitor's local time
+- **Season finale** — once the last race is run, the countdown makes way for the champions
+- **Favourites and dashboard** — logged-in users can star a driver and a team, and follow their position, points gap and last race at the top of the page
 - **User accounts** — register, log in and log out; the site itself stays public
 
 ## Tech stack
@@ -64,7 +67,8 @@ npm run dev
 | Endpoint | Description |
 |---|---|
 | `GET /api/schedule` | Full season schedule |
-| `GET /api/next-race` | Next upcoming race, calculated from current date |
+| `GET /api/next-race` | Next upcoming race, calculated from current date (404 with `seasonOver: true` after the last race) |
+| `GET /api/latest-results` | Results of the most recent race |
 | `GET /api/results/:round` | Race results for a given round |
 | `GET /api/qualifying/:round` | Qualifying results (Q1/Q2/Q3) |
 | `GET /api/sprint/:round` | Sprint results (sprint weekends only) |
@@ -74,6 +78,7 @@ npm run dev
 | `POST /api/auth/login` | Log in (`{ username, password }`), sets the session cookie |
 | `POST /api/auth/logout` | End the current session |
 | `GET /api/auth/me` | The logged-in user, or `{ "user": null }` |
+| `POST /api/auth/favorite-driver` | Set or clear the favourite driver (`{ driverId }`, `null` to clear) |
 
 ## Configuration
 

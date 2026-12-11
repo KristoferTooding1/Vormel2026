@@ -131,7 +131,7 @@
      grid-template-columns: 32px 1fr 70px 50px 28px;
    }
 
-   /* Rows of the user's favourite team: tinted with the team colour. */
+   /* Rows of the user's favourite team and driver: tinted with the team colour. */
    .standings-row.favorite,
    .results-row.favorite {
      background: color-mix(in srgb, var(--team-color) 16%, var(--bg));
@@ -153,7 +153,8 @@
      color: var(--text-h);
    }
 
-   .fav-btn.active {
+   .fav-btn.active,
+   .fav-mark {
      color: #FFD700;
    }
 
@@ -240,7 +241,7 @@
 
    .schedule-row {
      display: grid;
-     grid-template-columns: 30px 28px 1fr 90px;
+     grid-template-columns: 30px 28px 1fr 150px;
      align-items: center;
      gap: 12px;
      padding: 10px 14px;
@@ -249,6 +250,13 @@
      border-radius: 3px;
      cursor: pointer;
      transition: border-color 0.15s, background 0.15s;
+   }
+
+   /* On phones the date and time wrap onto two lines. */
+   @media (max-width: 600px) {
+     .schedule-row {
+       grid-template-columns: 30px 28px 1fr 90px;
+     }
    }
 
    .schedule-row:hover {
@@ -319,6 +327,15 @@
      color: var(--text-h);
    }
 
+   .session-time {
+     display: block;
+     margin-top: 2px;
+     font-family: var(--mono);
+     font-size: 11px;
+     font-weight: 400;
+     color: var(--text);
+   }
+
    .results-table {
      display: flex;
      flex-direction: column;
@@ -374,6 +391,93 @@
    .results-empty {
      margin-top: 12px;
      font-style: italic;
+   }
+
+   .dash-cards,
+   .champions {
+     display: grid;
+     grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+     gap: 12px;
+   }
+
+   .dash-card,
+   .champion {
+     display: flex;
+     flex-direction: column;
+     gap: 8px;
+     padding: 16px 18px;
+     background: var(--bg);
+     border: 1px solid var(--border);
+     border-left: 3px solid var(--team-color);
+     border-radius: 4px;
+   }
+
+   .dash-card p {
+     margin: 0;
+     font-size: 14px;
+   }
+
+   .dash-title,
+   .champion-title {
+     font-size: 11px;
+     text-transform: uppercase;
+     letter-spacing: 0.08em;
+   }
+
+   .dash-headline {
+     display: flex;
+     align-items: center;
+     gap: 14px;
+   }
+
+   .dash-pos {
+     font-family: var(--heading);
+     font-size: 40px;
+     font-weight: 700;
+     line-height: 1;
+     color: var(--text-h);
+   }
+
+   .dash-name {
+     display: block;
+     font-size: 16px;
+     color: var(--text-h);
+   }
+
+   .dash-pts,
+   .champion-pts {
+     font-family: var(--mono);
+     font-size: 13px;
+   }
+
+   .dash-race {
+     display: flex;
+     flex-direction: column;
+     gap: 2px;
+     padding-top: 8px;
+     border-top: 1px solid var(--border);
+   }
+
+   .dash-race-name {
+     font-size: 13px;
+   }
+
+   .dash-race-line {
+     font-family: var(--mono);
+     font-size: 13px;
+     color: var(--text-h);
+   }
+
+   .champion-name {
+     font-family: var(--heading);
+     font-size: 28px;
+     font-weight: 600;
+     line-height: 1.1;
+     color: var(--text-h);
+   }
+
+   .season-over-note {
+     margin: 16px 0 0;
    }
 
    .auth-bar {

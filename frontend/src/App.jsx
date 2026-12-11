@@ -1,7 +1,13 @@
 import { useState, useEffect } from 'react';
 import './App.css';
 import AuthBar from './AuthBar';
+import Dashboard from './Dashboard';
+import SeasonOver from './SeasonOver';
 import { fetchJson, authRequest } from './api';
+import { formatLong, formatShort, USER_TIME_ZONE } from './dates';
+import { TEAM_COLORS } from './teams';
+
+const SEASON = 2026;
 
 const SESSION_TYPES = [
   { key: 'FirstPractice', label: 'Free Practice 1', hasResults: false },
@@ -11,20 +17,6 @@ const SESSION_TYPES = [
   { key: 'Sprint', label: 'Sprint', hasResults: true, endpoint: 'sprint' },
   { key: 'Qualifying', label: 'Qualifying', hasResults: true, endpoint: 'qualifying' },
 ];
-
-const TEAM_COLORS = {
-  mercedes: '#00D2BE',
-  ferrari: '#DC0000',
-  mclaren: '#FF8000',
-  red_bull: '#3671C6',
-  rb: '#6692FF',
-  alpine: '#0090FF',
-  haas: '#B6BABD',
-  audi: '#BB0A30',
-  williams: '#00A0DE',
-  aston_martin: '#229971',
-  cadillac: '#C6A664',
-};
 
 const COUNTRY_CODES = {
   Australia: 'au', China: 'cn', Japan: 'jp', USA: 'us', Italy: 'it',
@@ -47,19 +39,38 @@ function getWeekendSessions(race) {
     .sort((a, b) => new Date(`${a.date}T${a.time}`) - new Date(`${b.date}T${b.time}`));
 }
 
-// Marks rows belonging to the user's favourite team and exposes the team colour to CSS.
-function favoriteProps(constructorId, favoriteTeam) {
-  if (!favoriteTeam || constructorId !== favoriteTeam) return {};
+// Marks rows of the user's favourite team or driver and exposes the team colour to CSS.
+function favoriteProps({ constructorId, driverId }, user) {
+  const isFavorite = Boolean(user) && (
+    (constructorId && constructorId === user.favoriteTeam) || (driverId && driverId === user.favoriteDriver)
+  );
+  if (!isFavorite) return {};
   return {
     className: 'favorite',
     style: { '--team-color': TEAM_COLORS[constructorId] || 'var(--accent)' },
   };
 }
 
+function FavoriteButton({ name, kind, active, onToggle }) {
+  return (
+    <button
+      className={`fav-btn ${active ? 'active' : ''}`}
+      aria-pressed={active}
+      aria-label={active ? `Remove ${name} as favourite ${kind}` : `Set ${name} as favourite ${kind}`}
+      title={active ? `Your favourite ${kind}` : `Set as favourite ${kind}`}
+      onClick={onToggle}
+    >
+      {active ? '★' : '☆'}
+    </button>
+  );
+}
+
 function App() {
   const [user, setUser] = useState(null);
   const [favoriteError, setFavoriteError] = useState('');
-  const [nextRace, setNextRace] = useState(null);
+  // status: 'loading' | 'ready' (with race) | 'over' (with standingsFinal) | 'error'
+  const [nextRaceState, setNextRaceState] = useState({ status: 'loading' });
+  const [latestRace, setLatestRace] = useState(null);
   const [schedule, setSchedule] = useState([]);
   const [selectedResults, setSelectedResults] = useState(null);
   const [selectedRace, setSelectedRace] = useState(null);
@@ -67,19 +78,27 @@ function App() {
   const [driverStandings, setDriverStandings] = useState([]);
   const [constructorStandings, setConstructorStandings] = useState([]);
   const [standingsView, setStandingsView] = useState('drivers');
+  const nextRace = nextRaceState.race ?? null;
   const favoriteTeam = user?.favoriteTeam ?? null;
+  const favoriteDriver = user?.favoriteDriver ?? null;
 
-  async function toggleFavoriteTeam(constructorId) {
+  async function saveFavorite(kind, body) {
     setFavoriteError('');
     try {
-      const data = await authRequest('/favorite-team', {
-        constructorId: constructorId === favoriteTeam ? null : constructorId,
-      });
+      const data = await authRequest(`/favorite-${kind}`, body);
       setUser(data.user);
     } catch (error) {
-      console.error('Failed to save favourite team:', error);
-      setFavoriteError('Could not save your favourite team. Please try again.');
+      console.error(`Failed to save favourite ${kind}:`, error);
+      setFavoriteError(`Could not save your favourite ${kind}. Please try again.`);
     }
+  }
+
+  function toggleFavoriteTeam(constructorId) {
+    saveFavorite('team', { constructorId: constructorId === favoriteTeam ? null : constructorId });
+  }
+
+  function toggleFavoriteDriver(driverId) {
+    saveFavorite('driver', { driverId: driverId === favoriteDriver ? null : driverId });
   }
 
   async function viewResults(round, raceName) {
@@ -115,38 +134,35 @@ function App() {
   }
 
   useEffect(() => {
-    async function loadNextRace() {
-      const data = await fetchJson('/api/next-race');
-      setNextRace(data);
+    function load(path, onData) {
+      fetchJson(path)
+        .then(onData)
+        .catch(error => console.error(`Failed to load ${path}:`, error));
     }
 
-    async function loadSchedule() {
-      const data = await fetchJson('/api/schedule');
-      setSchedule(data);
-    }
-
-    async function loadDriverStandings() {
-      const data = await fetchJson('/api/driver-standings');
-      setDriverStandings(data);
-    }
-
-    async function loadConstructorStandings() {
-      const data = await fetchJson('/api/constructor-standings');
-      setConstructorStandings(data);
-    }
+    fetchJson('/api/next-race')
+      .then(race => setNextRaceState({ status: 'ready', race }))
+      .catch(error => {
+        if (error.data?.seasonOver) {
+          setNextRaceState({ status: 'over', standingsFinal: error.data.standingsFinal });
+        } else {
+          console.error('Failed to load the next race:', error);
+          setNextRaceState({ status: 'error' });
+        }
+      });
 
     authRequest('/me')
       .then(data => setUser(data.user))
       .catch(error => console.error('Failed to check login status:', error));
 
-    loadNextRace();
-    loadSchedule();
-    loadDriverStandings();
-    loadConstructorStandings();
+    load('/api/schedule', setSchedule);
+    load('/api/driver-standings', setDriverStandings);
+    load('/api/constructor-standings', setConstructorStandings);
+    load('/api/latest-results', setLatestRace);
   }, []);
 
   useEffect(() => {
-    if (!nextRace) return;
+    if (!nextRace?.time) return;
 
     const raceTime = new Date(`${nextRace.date}T${nextRace.time}`);
 
@@ -173,18 +189,39 @@ function App() {
     return () => clearInterval(interval);
   }, [nextRace]);
 
-  if (!nextRace) {
-    return (
-      <div>
-        <AuthBar user={user} onUserChange={setUser} />
-        <p>Loading...</p>
-      </div>
-    );
-  }
-
   return (
     <div>
       <AuthBar user={user} onUserChange={setUser} />
+
+      {user && (
+        <>
+          <Dashboard
+            user={user}
+            driverStandings={driverStandings}
+            constructorStandings={constructorStandings}
+            latestRace={latestRace}
+          />
+          <div className="stripe"></div>
+        </>
+      )}
+
+      {nextRaceState.status === 'over' && (
+        <SeasonOver
+          season={SEASON}
+          standingsFinal={nextRaceState.standingsFinal}
+          driverStandings={driverStandings}
+          constructorStandings={constructorStandings}
+        />
+      )}
+
+      {(nextRaceState.status === 'loading' || nextRaceState.status === 'error') && (
+        <section className="panel">
+          <h1>Next Race</h1>
+          <p>{nextRaceState.status === 'loading' ? 'Loading...' : 'The next race could not be loaded right now.'}</p>
+        </section>
+      )}
+
+      {nextRace && (
       <section className="panel">
         <h1>Next Race</h1>
         <div className="race-title-row">
@@ -198,8 +235,10 @@ function App() {
           <h2>{nextRace.raceName}</h2>
         </div>
         <p>{nextRace.Circuit.circuitName}, {nextRace.Circuit.Location.locality}, {nextRace.Circuit.Location.country}</p>
-        <p>{nextRace.date} at {nextRace.time}</p>
-        {countdown.live ? (
+        <p>{formatLong(nextRace.date, nextRace.time)}</p>
+        {!nextRace.time ? (
+          <p>Start time to be confirmed.</p>
+        ) : countdown.live ? (
           <p className="countdown-live">Race weekend is live!</p>
         ) : (
           <div className="countdown-clock">
@@ -222,6 +261,7 @@ function App() {
           </div>
         )}
       </section>
+      )}
 
       <div className="stripe"></div>
 
@@ -271,24 +311,32 @@ function App() {
           {standingsView === 'drivers'
             ? driverStandings.map(d => {
               const constructorId = d.Constructors[0]?.constructorId;
-              const fav = favoriteProps(constructorId, favoriteTeam);
+              const { driverId, givenName, familyName } = d.Driver;
+              const fav = favoriteProps({ constructorId, driverId }, user);
               return (
               <div
-                key={d.Driver.driverId}
-                className={`standings-row ${fav.className || ''}`}
+                key={driverId}
+                className={`standings-row ${user ? 'with-fav' : ''} ${fav.className || ''}`}
                 style={{ borderLeftColor: TEAM_COLORS[constructorId] || 'var(--border)', ...fav.style }}
               >
                 <span className="standings-pos">{d.position}</span>
-                <span className="standings-name">{d.Driver.givenName} {d.Driver.familyName}</span>
+                <span className="standings-name">{givenName} {familyName}</span>
                 <span className="standings-pts">{d.points} pts</span>
                 <span className="standings-wins">{d.wins}W</span>
+                {user && (
+                  <FavoriteButton
+                    name={`${givenName} ${familyName}`}
+                    kind="driver"
+                    active={driverId === favoriteDriver}
+                    onToggle={() => toggleFavoriteDriver(driverId)}
+                  />
+                )}
               </div>
               );
             })
             : constructorStandings.map(c => {
               const { constructorId, name } = c.Constructor;
-              const fav = favoriteProps(constructorId, favoriteTeam);
-              const isFavorite = constructorId === favoriteTeam;
+              const fav = favoriteProps({ constructorId }, user);
               return (
               <div
                 key={constructorId}
@@ -300,29 +348,24 @@ function App() {
                 <span className="standings-pts">{c.points} pts</span>
                 <span className="standings-wins">{c.wins}W</span>
                 {user && (
-                  <button
-                    className={`fav-btn ${isFavorite ? 'active' : ''}`}
-                    aria-pressed={isFavorite}
-                    aria-label={isFavorite ? `Remove ${name} as favourite team` : `Set ${name} as favourite team`}
-                    title={isFavorite ? 'Your favourite team' : 'Set as favourite team'}
-                    onClick={() => toggleFavoriteTeam(constructorId)}
-                  >
-                    {isFavorite ? '★' : '☆'}
-                  </button>
+                  <FavoriteButton
+                    name={name}
+                    kind="team"
+                    active={constructorId === favoriteTeam}
+                    onToggle={() => toggleFavoriteTeam(constructorId)}
+                  />
                 )}
               </div>
               );
             })}
         </div>
-        {standingsView === 'constructors' && (
-          <p className="fav-hint">
-            {!user
-              ? 'Log in to pick a favourite team.'
-              : favoriteTeam
-                ? 'Your team is highlighted across standings and results.'
-                : 'Tap ☆ to pick your favourite team.'}
-          </p>
-        )}
+        <p className="fav-hint">
+          {!user
+            ? 'Log in to pick a favourite driver and team.'
+            : favoriteTeam || favoriteDriver
+              ? 'Your favourites are highlighted across standings and results.'
+              : 'Tap ☆ to pick a favourite driver and team.'}
+        </p>
         {favoriteError && <p className="auth-error" role="alert">{favoriteError}</p>}
       </section>
 
@@ -330,11 +373,12 @@ function App() {
 
       <section className="panel">
         <h1>Full Schedule</h1>
+        <p>Times are shown in your timezone ({USER_TIME_ZONE}).</p>
         <div className="schedule-list">
           {schedule.map(race => (
             <div
               key={race.round}
-              className={`schedule-row ${race.round === nextRace.round ? 'next' : ''} ${selectedRace?.round === race.round ? 'selected' : ''}`}
+              className={`schedule-row ${race.round === nextRace?.round ? 'next' : ''} ${selectedRace?.round === race.round ? 'selected' : ''}`}
               onClick={() => handleRaceClick(race)}
             >
               <span className="schedule-round">{race.round}</span>
@@ -348,7 +392,7 @@ function App() {
                 <span className="schedule-flag"></span>
               )}
               <span className="schedule-name">{race.raceName}</span>
-              <span className="schedule-date">{race.date}</span>
+              <span className="schedule-date">{formatShort(race.date, race.time)}</span>
             </div>
           ))}
         </div>
@@ -367,6 +411,7 @@ function App() {
                   onClick={() => viewSessionResults(selectedRace.round, selectedRace.raceName, session.label, session.endpoint)}
                 >
                   {session.label}
+                  <span className="session-time">{formatShort(session.date, session.time)}</span>
                 </button>
               ))}
               <button
@@ -374,6 +419,7 @@ function App() {
                 onClick={() => viewResults(selectedRace.round, selectedRace.raceName)}
               >
                 Race
+                <span className="session-time">{formatShort(selectedRace.date, selectedRace.time)}</span>
               </button>
             </div>
           </section>
@@ -394,7 +440,10 @@ function App() {
             ) : (
               <div className="results-table">
                 {selectedResults.Results.map((result, i) => {
-                  const fav = favoriteProps(result.Constructor.constructorId, favoriteTeam);
+                  const fav = favoriteProps(
+                    { constructorId: result.Constructor.constructorId, driverId: result.Driver.driverId },
+                    user,
+                  );
                   return (
                   <div
                     key={result.position}
@@ -402,7 +451,10 @@ function App() {
                     style={fav.style}
                   >
                     <span className="results-pos">{result.position}</span>
-                    <span className="results-name">{result.Driver.givenName} {result.Driver.familyName}</span>
+                    <span className="results-name">
+                      {result.Driver.givenName} {result.Driver.familyName}
+                      {favoriteDriver === result.Driver.driverId && <span className="fav-mark" title="Your favourite driver"> ★</span>}
+                    </span>
                     <span className="results-team">{result.Constructor.name}</span>
                     <span className="results-time">
                       {result.Q1 !== undefined

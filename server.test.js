@@ -226,7 +226,104 @@ test('favourite team can be set, read back, cleared, and needs a session', async
   assert.strictEqual((await request('GET', '/me', { cookie })).data.user.favoriteTeam, null);
 });
 
-test('existing databases without the favourite team column are upgraded', async (t) => {
+test('favourite driver can be set, read back, cleared, and needs a session', async (t) => {
+  const request = await startServer(t);
+
+  const anonymous = await request('POST', '/favorite-driver', { body: { driverId: 'leclerc' } });
+  assert.strictEqual(anonymous.status, 401);
+
+  const registered = await request('POST', '/register', { body: { username: 'tifosi', password: 'supersecret1' } });
+  assert.strictEqual(registered.data.user.favoriteDriver, null);
+  const { cookie } = registered;
+
+  await request('POST', '/favorite-team', { body: { constructorId: 'ferrari' }, cookie });
+  const set = await request('POST', '/favorite-driver', { body: { driverId: 'max_verstappen' }, cookie });
+  assert.strictEqual(set.status, 200);
+  assert.strictEqual(set.data.user.favoriteDriver, 'max_verstappen');
+  assert.strictEqual(set.data.user.favoriteTeam, 'ferrari');
+
+  const me = await request('GET', '/me', { cookie });
+  assert.strictEqual(me.data.user.favoriteDriver, 'max_verstappen');
+
+  const login = await request('POST', '/login', { body: { username: 'tifosi', password: 'supersecret1' } });
+  assert.strictEqual(login.data.user.favoriteDriver, 'max_verstappen');
+
+  for (const bad of ['Leclerc', '', 'x'.repeat(41), 42, '../etc', undefined]) {
+    const res = await request('POST', '/favorite-driver', { body: { driverId: bad }, cookie });
+    assert.strictEqual(res.status, 400, `driverId ${JSON.stringify(bad)}`);
+  }
+
+  const cleared = await request('POST', '/favorite-driver', { body: { driverId: null }, cookie });
+  assert.strictEqual(cleared.data.user.favoriteDriver, null);
+  assert.strictEqual((await request('GET', '/me', { cookie })).data.user.favoriteTeam, 'ferrari');
+});
+
+// Builds a race that started the given number of hours ago (negative = in the future).
+function raceStartedHoursAgo(round, hours) {
+  const [date, time] = new Date(Date.now() - hours * 60 * 60 * 1000).toISOString().split('T');
+  return { round, date, time };
+}
+
+async function startRaceServer(t, { races, standingsRound, resultRounds = [] }) {
+  const jolpica = async (endpoint) => {
+    if (endpoint === '/2026.json') return { MRData: { RaceTable: { Races: races } } };
+
+    if (endpoint.includes('Standings')) {
+      return { MRData: { StandingsTable: { StandingsLists: [{ round: standingsRound }] } } };
+    }
+
+    const round = endpoint.split('/')[2];
+    return { MRData: { RaceTable: { Races: resultRounds.includes(round) ? [{ round }] : [] } } };
+  };
+  const server = createApp({ dbPath: ':memory:', jolpica }).listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => server.close());
+
+  return async (path) => {
+    const response = await fetch(`http://localhost:${server.address().port}/api${path}`);
+    return { status: response.status, data: await response.json() };
+  };
+}
+
+test('next race includes a race in progress, then moves on', async (t) => {
+  const inProgress = await startRaceServer(t, { races: [raceStartedHoursAgo('1', 1), raceStartedHoursAgo('2', -24)] });
+  assert.strictEqual((await inProgress('/next-race')).data.round, '1');
+
+  const finished = await startRaceServer(t, { races: [raceStartedHoursAgo('1', 4), raceStartedHoursAgo('2', -24)] });
+  assert.strictEqual((await finished('/next-race')).data.round, '2');
+});
+
+test('next race reports the season as over once the last race has finished', async (t) => {
+  const races = [raceStartedHoursAgo('1', 200), raceStartedHoursAgo('2', 4)];
+
+  const pending = await (await startRaceServer(t, { races, standingsRound: '1' }))('/next-race');
+  assert.strictEqual(pending.status, 404);
+  assert.strictEqual(pending.data.seasonOver, true);
+  assert.strictEqual(pending.data.standingsFinal, false);
+
+  const final = await (await startRaceServer(t, { races, standingsRound: '2' }))('/next-race');
+  assert.strictEqual(final.data.seasonOver, true);
+  assert.strictEqual(final.data.standingsFinal, true);
+
+  const noSchedule = await (await startRaceServer(t, { races: [] }))('/next-race');
+  assert.strictEqual(noSchedule.status, 404);
+  assert.strictEqual(noSchedule.data.seasonOver, false);
+});
+
+test('latest results fall back to the last round that has been published', async (t) => {
+  const races = [raceStartedHoursAgo('1', 400), raceStartedHoursAgo('2', 4), raceStartedHoursAgo('3', -24)];
+
+  const published = await startRaceServer(t, { races, resultRounds: ['1', '2'] });
+  assert.strictEqual((await published('/latest-results')).data.round, '2');
+
+  const lagging = await startRaceServer(t, { races, resultRounds: ['1'] });
+  assert.strictEqual((await lagging('/latest-results')).data.round, '1');
+
+  const none = await startRaceServer(t, { races });
+  assert.strictEqual((await none('/latest-results')).status, 404);
+});
+
+test('existing databases without the favourite columns are upgraded', async (t) => {
   const fs = require('node:fs');
   const os = require('node:os');
   const path = require('node:path');
@@ -248,6 +345,7 @@ test('existing databases without the favourite team column are upgraded', async 
   const columns = upgraded.prepare('PRAGMA table_info(users)').all().map(c => c.name);
   upgraded.close();
   assert.ok(columns.includes('favorite_team'));
+  assert.ok(columns.includes('favorite_driver'));
   t.after(() => {
     // Windows can't delete the file while the app still holds the database open.
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}

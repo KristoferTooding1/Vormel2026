@@ -4,7 +4,9 @@ export async function fetchJson(path) {
   const response = await fetch(`${API_BASE_URL}${path}`);
 
   if (!response.ok) {
-    throw new Error(`Request failed with status ${response.status}`);
+    const error = new Error(`Request failed with status ${response.status}`);
+    error.data = await response.json().catch(() => ({}));
+    throw error;
   }
 
   return response.json();

@@ -15,6 +15,7 @@ const MAX_PASSWORD_LENGTH = 128;
 const MAX_FAILED_LOGINS = 10;
 const FAILED_LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const CONSTRUCTOR_ID_PATTERN = /^[a-z0-9_]{1,40}$/;
+const DRIVER_ID_PATTERN = /^[a-z0-9_-]{1,40}$/;
 
 async function hashPassword(password) {
     const salt = crypto.randomBytes(16);
@@ -70,17 +71,24 @@ function openDatabase(dbPath) {
         );
     `);
 
-    // Databases created before favourite teams existed need the column added.
+    // Databases created before favourites existed need the columns added.
     const columns = db.prepare('PRAGMA table_info(users)').all().map(column => column.name);
-    if (!columns.includes('favorite_team')) {
-        db.exec('ALTER TABLE users ADD COLUMN favorite_team TEXT');
+    for (const column of ['favorite_team', 'favorite_driver']) {
+        if (!columns.includes(column)) {
+            db.exec(`ALTER TABLE users ADD COLUMN ${column} TEXT`);
+        }
     }
 
     return db;
 }
 
 function toPublicUser(row) {
-    return { id: row.id, username: row.username, favoriteTeam: row.favorite_team ?? null };
+    return {
+        id: row.id,
+        username: row.username,
+        favoriteTeam: row.favorite_team ?? null,
+        favoriteDriver: row.favorite_driver ?? null,
+    };
 }
 
 function createAuth({ dbPath, secureCookies = false }) {
@@ -137,7 +145,7 @@ function createAuth({ dbPath, secureCookies = false }) {
         if (!token) return null;
 
         const user = db.prepare(`
-            SELECT users.id, users.username, users.favorite_team
+            SELECT users.id, users.username, users.favorite_team, users.favorite_driver
             FROM sessions JOIN users ON users.id = sessions.user_id
             WHERE sessions.token_hash = ? AND sessions.expires_at > ?
         `).get(hashToken(token), Date.now());
@@ -181,7 +189,7 @@ function createAuth({ dbPath, secureCookies = false }) {
         }
 
         startSession(res, userId);
-        res.status(201).json({ user: { id: userId, username, favoriteTeam: null } });
+        res.status(201).json({ user: toPublicUser({ id: userId, username }) });
     });
 
     router.post('/login', async (req, res) => {
@@ -190,7 +198,7 @@ function createAuth({ dbPath, secureCookies = false }) {
         }
 
         const { username, password } = readCredentials(req);
-        const user = db.prepare('SELECT id, username, password_hash, favorite_team FROM users WHERE username = ?').get(username);
+        const user = db.prepare('SELECT id, username, password_hash, favorite_team, favorite_driver FROM users WHERE username = ?').get(username);
 
         const passwordOk = password.length <= MAX_PASSWORD_LENGTH
             && await verifyPassword(password, user ? user.password_hash : await dummyHash);
@@ -233,6 +241,22 @@ function createAuth({ dbPath, secureCookies = false }) {
 
         db.prepare('UPDATE users SET favorite_team = ? WHERE id = ?').run(constructorId, user.id);
         res.json({ user: { ...user, favoriteTeam: constructorId } });
+    });
+
+    // Body: { driverId: "leclerc" } to set, or { driverId: null } to clear.
+    router.post('/favorite-driver', (req, res) => {
+        const user = getSessionUser(req);
+        if (!user) {
+            return res.status(401).json({ error: 'Log in to pick a favourite driver.' });
+        }
+
+        const { driverId } = req.body || {};
+        if (driverId !== null && !(typeof driverId === 'string' && DRIVER_ID_PATTERN.test(driverId))) {
+            return res.status(400).json({ error: 'Invalid driver.' });
+        }
+
+        db.prepare('UPDATE users SET favorite_driver = ? WHERE id = ?').run(driverId, user.id);
+        res.json({ user: { ...user, favoriteDriver: driverId } });
     });
 
     return { router, getSessionUser };

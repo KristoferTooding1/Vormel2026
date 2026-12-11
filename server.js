@@ -15,6 +15,7 @@ const CORS_ORIGINS = (process.env.CORS_ORIGIN || 'http://localhost:5173,http://l
 const COOKIE_SECURE = process.env.COOKIE_SECURE === 'true';
 const CACHE_TTL_MS = Number(process.env.CACHE_TTL_SECONDS || 300) * 1000;
 const CACHE_MAX_ENTRIES = 200;
+const RACE_DURATION_MS = 3 * 60 * 60 * 1000;
 const USER_AGENT = 'Vormel2026 (+https://github.com/KristoferTooding1/Vormel2026)';
 
 async function fetchJolpica(endpoint, { baseUrl = JOLPICA_BASE, fetchImpl = fetch } = {}) {
@@ -84,9 +85,33 @@ function createJolpicaClient({
     };
 }
 
+function raceStart(race) {
+    return Date.parse(`${race.date}T${race.time || '00:00:00Z'}`);
+}
+
+// A race still counts as the next one while it is being run. Without a start time, that's the whole day.
+function raceEnd(race) {
+    return race.time ? raceStart(race) + RACE_DURATION_MS : Date.parse(`${race.date}T23:59:59Z`);
+}
+
 function createApp({ dbPath = DB_PATH, jolpica = createJolpicaClient() } = {}) {
     const app = express();
     const auth = createAuth({ dbPath, secureCookies: COOKIE_SECURE });
+
+    // Jolpica publishes the last race some time after it ends, so the championship leaders
+    // are only confirmed champions once both standings include that round.
+    async function standingsIncludeRound(round) {
+        try {
+            const standings = await Promise.all([
+                jolpica('/2026/driverStandings.json'),
+                jolpica('/2026/constructorStandings.json'),
+            ]);
+            return standings.every(data => data.MRData.StandingsTable.StandingsLists[0]?.round === round);
+        } catch (error) {
+            console.error('Final standings check failed:', error);
+            return false;
+        }
+    }
 
     // Round numbers go straight into the upstream URL (and the cache key), so only accept 1-99.
     app.param('round', (req, res, next, round) => {
@@ -119,17 +144,43 @@ function createApp({ dbPath = DB_PATH, jolpica = createJolpicaClient() } = {}) {
         try {
             const data = await jolpica('/2026.json');
             const races = data.MRData.RaceTable.Races;
-            const now = new Date();
-            const nextRace = races.find(race => new Date(`${race.date}T${race.time || '00:00:00Z'}`) >= now);
+            const now = Date.now();
+            const nextRace = races.find(race => raceEnd(race) >= now);
 
             if (!nextRace) {
-                return res.status(404).json({ error: 'No upcoming races found — season may be over' });
+                const seasonOver = races.length > 0;
+                return res.status(404).json({
+                    error: seasonOver ? 'The season is over.' : 'No upcoming races found.',
+                    seasonOver,
+                    standingsFinal: seasonOver && await standingsIncludeRound(races.at(-1).round),
+                });
             }
 
             res.json(nextRace);
         } catch (error) {
             console.error('Next race fetch failed:', error);
             res.status(502).json({ error: 'Unable to load the upcoming race right now.' });
+        }
+    });
+
+    // The most recent race with published results.
+    app.get('/api/latest-results', async (req, res) => {
+        try {
+            const data = await jolpica('/2026.json');
+            const now = Date.now();
+            // Results can lag behind the race, so fall back to the rounds before it.
+            const started = data.MRData.RaceTable.Races.filter(race => raceStart(race) <= now);
+
+            for (const { round } of started.reverse().slice(0, 3)) {
+                const results = await jolpica(`/2026/${round}/results.json`);
+                const race = results.MRData.RaceTable.Races[0];
+                if (race) return res.json(race);
+            }
+
+            res.status(404).json({ error: 'No race results available yet' });
+        } catch (error) {
+            console.error('Latest results fetch failed:', error);
+            res.status(502).json({ error: 'Unable to load the latest race results right now.' });
         }
     });
 
