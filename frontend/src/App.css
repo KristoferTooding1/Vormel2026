@@ -252,13 +252,6 @@
      transition: border-color 0.15s, background 0.15s;
    }
 
-   /* On phones the date and time wrap onto two lines. */
-   @media (max-width: 600px) {
-     .schedule-row {
-       grid-template-columns: 30px 28px 1fr 90px;
-     }
-   }
-
    .schedule-row:hover {
      border-color: var(--accent);
    }
@@ -486,9 +479,42 @@
 
    .auth-bar-row {
      display: flex;
+     flex-wrap: wrap;
      align-items: center;
      justify-content: space-between;
      gap: 12px;
+   }
+
+   .auth-bar-brand {
+     display: flex;
+     align-items: center;
+     gap: 14px;
+   }
+
+   .season-picker {
+     display: flex;
+     align-items: center;
+     gap: 6px;
+     font-size: 11px;
+     text-transform: uppercase;
+     letter-spacing: 0.08em;
+   }
+
+   .season-picker select {
+     font-family: var(--mono);
+     font-size: 14px;
+     padding: 6px 8px;
+     background: var(--bg);
+     color: var(--text-h);
+     border: 1px solid var(--border);
+     border-radius: 3px;
+     cursor: pointer;
+   }
+
+   .season-picker select:hover,
+   .season-picker select:focus-visible {
+     outline: none;
+     border-color: var(--accent);
    }
 
    .brand {
@@ -620,4 +646,73 @@
    .auth-submit:disabled {
      opacity: 0.6;
      cursor: default;
+   }
+
+
+   /* Phones: tighter spacing, and rows that stack instead of overflowing. */
+   @media (max-width: 600px) {
+     #root {
+       padding: 0 12px;
+     }
+
+     h1 {
+       font-size: 34px;
+       line-height: 1.1;
+     }
+
+     .panel {
+       padding: 18px 16px;
+       margin: 16px 0;
+     }
+
+     .countdown-clock {
+       gap: 6px;
+     }
+
+     .countdown-unit {
+       flex: 1;
+       min-width: 0;
+       padding: 8px 4px;
+     }
+
+     .countdown-value {
+       font-size: 22px;
+     }
+
+     .podium-block {
+       width: auto;
+       flex: 1;
+       max-width: 140px;
+     }
+
+     /* Names wrap here, so the blocks grow with them but keep their order of height. */
+     .p1 { height: auto; min-height: 200px; }
+     .p2 { height: auto; min-height: 180px; }
+     .p3 { height: auto; min-height: 160px; }
+
+     /* The date and time wrap onto two lines. */
+     .schedule-row {
+       grid-template-columns: 24px 24px 1fr 90px;
+       gap: 10px;
+       padding: 10px;
+     }
+
+     .standings-row,
+     .standings-row.with-fav {
+       gap: 8px;
+       padding: 10px;
+     }
+
+     /* Team and time go under the driver's name. */
+     .results-row {
+       grid-template-columns: 24px 1fr;
+       row-gap: 2px;
+       padding: 8px 10px;
+     }
+
+     .results-team,
+     .results-time {
+       grid-column: 2;
+       text-align: left;
+     }
    }

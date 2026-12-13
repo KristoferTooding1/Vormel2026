@@ -1,4 +1,4 @@
-import { TEAM_COLORS } from './teams';
+import { FIRST_CONSTRUCTORS_SEASON, TEAM_COLORS } from './teams';
 
 function formatPoints(points) {
   return `${points} pt${points === 1 ? '' : 's'}`;
@@ -19,7 +19,7 @@ function describeFinish(result) {
   return /^\d+$/.test(result.positionText) ? `P${result.positionText}` : result.status;
 }
 
-function FavoriteCard({ title, standings, index, getName, constructorId, raceName, raceLines }) {
+function FavoriteCard({ title, standings, index, getName, constructorId, raceName, raceLines, noStandingsText }) {
   const standing = standings[index];
 
   return (
@@ -37,13 +37,13 @@ function FavoriteCard({ title, standings, index, getName, constructorId, raceNam
           <p>{describeGap(standings, index, getName)}</p>
         </>
       ) : (
-        <p>{standings.length === 0 ? 'Standings aren\'t available yet.' : 'Not in this season\'s standings.'}</p>
+        <p>{standings.length === 0 ? noStandingsText : 'Not in this season\'s standings.'}</p>
       )}
       {raceName && (
         <div className="dash-race">
           <span className="dash-race-name">Last race: {raceName}</span>
           {raceLines.length > 0
-            ? raceLines.map(line => <span key={line} className="dash-race-line">{line}</span>)
+            ? raceLines.map((line, i) => <span key={i} className="dash-race-line">{line}</span>)
             : <span className="dash-race-line">Did not take part</span>}
         </div>
       )}
@@ -52,7 +52,7 @@ function FavoriteCard({ title, standings, index, getName, constructorId, raceNam
 }
 
 // Follows the logged-in user's favourite driver and team.
-function Dashboard({ user, driverStandings, constructorStandings, latestRace }) {
+function Dashboard({ season, user, driverStandings, constructorStandings, latestRace }) {
   const { favoriteDriver, favoriteTeam } = user;
   const results = latestRace?.Results ?? [];
 
@@ -79,6 +79,7 @@ function Dashboard({ user, driverStandings, constructorStandings, latestRace }) 
             constructorId={driverStandings[driverIndex]?.Constructors[0]?.constructorId}
             raceName={latestRace?.raceName}
             raceLines={driverLines}
+            noStandingsText="Standings aren't available yet."
           />
         )}
         {favoriteTeam && (
@@ -90,6 +91,9 @@ function Dashboard({ user, driverStandings, constructorStandings, latestRace }) 
             constructorId={favoriteTeam}
             raceName={latestRace?.raceName}
             raceLines={teamLines}
+            noStandingsText={Number(season) < FIRST_CONSTRUCTORS_SEASON
+              ? `There was no constructors' championship before ${FIRST_CONSTRUCTORS_SEASON}.`
+              : 'Standings aren\'t available yet.'}
           />
         )}
       </div>

@@ -5,9 +5,7 @@ import Dashboard from './Dashboard';
 import SeasonOver from './SeasonOver';
 import { fetchJson, authRequest } from './api';
 import { formatLong, formatShort, USER_TIME_ZONE } from './dates';
-import { TEAM_COLORS } from './teams';
-
-const SEASON = 2026;
+import { FIRST_CONSTRUCTORS_SEASON, TEAM_COLORS } from './teams';
 
 const SESSION_TYPES = [
   { key: 'FirstPractice', label: 'Free Practice 1', hasResults: false },
@@ -24,6 +22,11 @@ const COUNTRY_CODES = {
   Belgium: 'be', Hungary: 'hu', Netherlands: 'nl', Azerbaijan: 'az',
   Singapore: 'sg', Mexico: 'mx', Brazil: 'br', Qatar: 'qa',
   'UAE': 'ae', Bahrain: 'bh', Malaysia: 'my',
+  // Countries that hosted races in earlier seasons.
+  Argentina: 'ar', France: 'fr', Germany: 'de', India: 'in', Korea: 'kr',
+  Morocco: 'ma', Portugal: 'pt', Russia: 'ru', 'Saudi Arabia': 'sa',
+  'South Africa': 'za', Sweden: 'se', Switzerland: 'ch', Turkey: 'tr',
+  'United States': 'us',
 };
 
 function getWeekendSessions(race) {
@@ -67,6 +70,9 @@ function FavoriteButton({ name, kind, active, onToggle }) {
 
 function App() {
   const [user, setUser] = useState(null);
+  // The season shown: ?season= from the address, or the current season once the list has loaded.
+  const [season, setSeason] = useState(() => new URLSearchParams(window.location.search).get('season'));
+  const [seasonList, setSeasonList] = useState({ seasons: [], current: null });
   const [favoriteError, setFavoriteError] = useState('');
   // status: 'loading' | 'ready' (with race) | 'over' (with standingsFinal) | 'error'
   const [nextRaceState, setNextRaceState] = useState({ status: 'loading' });
@@ -81,6 +87,28 @@ function App() {
   const nextRace = nextRaceState.race ?? null;
   const favoriteTeam = user?.favoriteTeam ?? null;
   const favoriteDriver = user?.favoriteDriver ?? null;
+  const currentSeason = seasonList.current;
+  const isCurrentSeason = season === currentSeason;
+
+  function changeSeason(nextSeason) {
+    setSeason(nextSeason);
+    setNextRaceState({ status: 'loading' });
+    setLatestRace(null);
+    setSchedule([]);
+    setDriverStandings([]);
+    setConstructorStandings([]);
+    setSelectedRace(null);
+    setSelectedResults(null);
+
+    // Keep the season in the address so the page can be shared or reloaded.
+    const url = new URL(window.location.href);
+    if (nextSeason === currentSeason) {
+      url.searchParams.delete('season');
+    } else {
+      url.searchParams.set('season', nextSeason);
+    }
+    window.history.replaceState(null, '', url);
+  }
 
   async function saveFavorite(kind, body) {
     setFavoriteError('');
@@ -103,7 +131,7 @@ function App() {
 
   async function viewResults(round, raceName) {
     try {
-      const data = await fetchJson(`/api/results/${round}`);
+      const data = await fetchJson(`/api/results/${round}?season=${season}`);
       setSelectedResults(data);
     } catch (error) {
       console.error('Failed to load race results:', error);
@@ -120,7 +148,7 @@ function App() {
     const resultsKey = endpoint === 'qualifying' ? 'QualifyingResults' : 'SprintResults';
 
     try {
-      const data = await fetchJson(`/api/${endpoint}/${round}`);
+      const data = await fetchJson(`/api/${endpoint}/${round}?season=${season}`);
       setSelectedResults({ raceName: sessionLabel, Results: data[resultsKey] });
     } catch (error) {
       console.error('Failed to load session results:', error);
@@ -134,15 +162,40 @@ function App() {
   }
 
   useEffect(() => {
+    authRequest('/me')
+      .then(data => setUser(data.user))
+      .catch(error => console.error('Failed to check login status:', error));
+
+    fetchJson('/api/seasons')
+      .then(data => {
+        setSeasonList(data);
+        setSeason(requested => (data.seasons.includes(requested) ? requested : data.current));
+      })
+      .catch(error => {
+        console.error('Failed to load the list of seasons:', error);
+        const thisYear = String(new Date().getFullYear());
+        setSeasonList({ seasons: [], current: thisYear });
+        setSeason(requested => (/^\d{4}$/.test(requested ?? '') ? requested : thisYear));
+      });
+  }, []);
+
+  useEffect(() => {
+    if (!season || !currentSeason) return;
+
+    // Responses that arrive after the season has changed again are dropped.
+    let cancelled = false;
+    const query = `?season=${season}`;
+
     function load(path, onData) {
-      fetchJson(path)
-        .then(onData)
+      fetchJson(path + query)
+        .then(data => { if (!cancelled) onData(data); })
         .catch(error => console.error(`Failed to load ${path}:`, error));
     }
 
-    fetchJson('/api/next-race')
-      .then(race => setNextRaceState({ status: 'ready', race }))
+    fetchJson('/api/next-race' + query)
+      .then(race => { if (!cancelled) setNextRaceState({ status: 'ready', race }); })
       .catch(error => {
+        if (cancelled) return;
         if (error.data?.seasonOver) {
           setNextRaceState({ status: 'over', standingsFinal: error.data.standingsFinal });
         } else {
@@ -151,15 +204,15 @@ function App() {
         }
       });
 
-    authRequest('/me')
-      .then(data => setUser(data.user))
-      .catch(error => console.error('Failed to check login status:', error));
-
     load('/api/schedule', setSchedule);
     load('/api/driver-standings', setDriverStandings);
-    load('/api/constructor-standings', setConstructorStandings);
+    if (Number(season) >= FIRST_CONSTRUCTORS_SEASON) {
+      load('/api/constructor-standings', setConstructorStandings);
+    }
     load('/api/latest-results', setLatestRace);
-  }, []);
+
+    return () => { cancelled = true; };
+  }, [season, currentSeason]);
 
   useEffect(() => {
     if (!nextRace?.time) return;
@@ -191,11 +244,21 @@ function App() {
 
   return (
     <div>
-      <AuthBar user={user} onUserChange={setUser} />
+      <AuthBar user={user} onUserChange={setUser}>
+        {seasonList.seasons.length > 0 && (
+          <label className="season-picker">
+            <span>Season</span>
+            <select value={season ?? ''} onChange={event => changeSeason(event.target.value)}>
+              {seasonList.seasons.map(year => <option key={year} value={year}>{year}</option>)}
+            </select>
+          </label>
+        )}
+      </AuthBar>
 
       {user && (
         <>
           <Dashboard
+            season={season}
             user={user}
             driverStandings={driverStandings}
             constructorStandings={constructorStandings}
@@ -207,7 +270,8 @@ function App() {
 
       {nextRaceState.status === 'over' && (
         <SeasonOver
-          season={SEASON}
+          season={Number(season)}
+          isCurrent={isCurrentSeason}
           standingsFinal={nextRaceState.standingsFinal}
           driverStandings={driverStandings}
           constructorStandings={constructorStandings}
@@ -216,7 +280,7 @@ function App() {
 
       {(nextRaceState.status === 'loading' || nextRaceState.status === 'error') && (
         <section className="panel">
-          <h1>Next Race</h1>
+          <h1>{isCurrentSeason ? 'Next Race' : `${season} Season`}</h1>
           <p>{nextRaceState.status === 'loading' ? 'Loading...' : 'The next race could not be loaded right now.'}</p>
         </section>
       )}
@@ -291,7 +355,7 @@ function App() {
       <div className="stripe"></div>
 
       <section className="panel">
-        <h1>Championship Standings</h1>
+        <h1>{season} Championship Standings</h1>
         <div className="toggle-group">
           <button
             className={`toggle-btn ${standingsView === 'drivers' ? 'active' : ''}`}
@@ -319,7 +383,7 @@ function App() {
                 className={`standings-row ${user ? 'with-fav' : ''} ${fav.className || ''}`}
                 style={{ borderLeftColor: TEAM_COLORS[constructorId] || 'var(--border)', ...fav.style }}
               >
-                <span className="standings-pos">{d.position}</span>
+                <span className="standings-pos">{d.position ?? d.positionText}</span>
                 <span className="standings-name">{givenName} {familyName}</span>
                 <span className="standings-pts">{d.points} pts</span>
                 <span className="standings-wins">{d.wins}W</span>
@@ -343,7 +407,7 @@ function App() {
                 className={`standings-row ${user ? 'with-fav' : ''} ${fav.className || ''}`}
                 style={{ borderLeftColor: TEAM_COLORS[constructorId] || 'var(--border)', ...fav.style }}
               >
-                <span className="standings-pos">{c.position}</span>
+                <span className="standings-pos">{c.position ?? c.positionText}</span>
                 <span className="standings-name">{name}</span>
                 <span className="standings-pts">{c.points} pts</span>
                 <span className="standings-wins">{c.wins}W</span>
@@ -366,13 +430,16 @@ function App() {
               ? 'Your favourites are highlighted across standings and results.'
               : 'Tap ☆ to pick a favourite driver and team.'}
         </p>
+        {standingsView === 'constructors' && Number(season) < FIRST_CONSTRUCTORS_SEASON && (
+          <p className="results-empty">There was no constructors' championship before {FIRST_CONSTRUCTORS_SEASON}.</p>
+        )}
         {favoriteError && <p className="auth-error" role="alert">{favoriteError}</p>}
       </section>
 
       <div className="stripe"></div>
 
       <section className="panel">
-        <h1>Full Schedule</h1>
+        <h1>{season} Schedule</h1>
         <p>Times are shown in your timezone ({USER_TIME_ZONE}).</p>
         <div className="schedule-list">
           {schedule.map(race => (
@@ -446,7 +513,7 @@ function App() {
                   );
                   return (
                   <div
-                    key={result.position}
+                    key={`${result.position}-${result.Driver.driverId}`}
                     className={`results-row pos-${i < 3 ? i + 1 : 'other'} ${fav.className || ''}`}
                     style={fav.style}
                   >

@@ -2,7 +2,8 @@ import { useState, useEffect, useRef } from 'react';
 import { authRequest } from './api';
 
 // The logged-in user lives in App, so the rest of the page can react to it (e.g. favourite team).
-function AuthBar({ user, onUserChange }) {
+// Anything passed as children (the season picker) sits next to the site name.
+function AuthBar({ user, onUserChange, children }) {
   const [mode, setMode] = useState(null); // null (closed) | 'login' | 'register'
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -54,7 +55,10 @@ function AuthBar({ user, onUserChange }) {
   return (
     <header className="auth-bar">
       <div className="auth-bar-row">
-        <span className="brand">Vormel2026</span>
+        <div className="auth-bar-brand">
+          <span className="brand">Vormel2026</span>
+          {children}
+        </div>
         {user ? (
           <div className="auth-actions">
             <span className="auth-user">{user.username}</span>

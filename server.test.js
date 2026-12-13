@@ -174,9 +174,14 @@ test('jolpica client evicts the oldest entry beyond maxEntries', async () => {
   assert.strictEqual(upstream.calls.length, 4);
 });
 
+function seasonList(...seasons) {
+  return { MRData: { SeasonTable: { Seasons: seasons.map(season => ({ season: String(season) })) } } };
+}
+
 test('race endpoints use the injected client and reject invalid rounds', async (t) => {
   const requested = [];
   const jolpica = async (endpoint) => {
+    if (endpoint.startsWith('/seasons.json')) return seasonList(2025, 2026);
     requested.push(endpoint);
     return { MRData: { RaceTable: { Races: [{ round: '3' }] } } };
   };
@@ -187,13 +192,42 @@ test('race endpoints use the injected client and reject invalid rounds', async (
 
   const ok = await fetch(`${base}/results/3`);
   assert.strictEqual(ok.status, 200);
-  assert.deepStrictEqual(requested, ['/2026/3/results.json']);
+  assert.deepStrictEqual(requested, ['/2026/3/results.json?limit=100']);
 
   for (const bad of ['0', 'abc', '100', '..%2F..%2Fdrivers']) {
     const res = await fetch(`${base}/results/${bad}`);
     assert.strictEqual(res.status, 400, `round ${bad}`);
   }
   assert.strictEqual(requested.length, 1);
+
+  const older = await fetch(`${base}/results/3?season=1950`);
+  assert.strictEqual(older.status, 200);
+  assert.strictEqual(requested.at(-1), '/1950/3/results.json?limit=100');
+
+  for (const bad of ['1949', '2100', 'abc', '2026.json', '']) {
+    const res = await fetch(`${base}/schedule?season=${bad}`);
+    assert.strictEqual(res.status, 400, `season ${bad}`);
+  }
+  assert.strictEqual((await fetch(`${base}/schedule?season=2020&season=2021`)).status, 400);
+  assert.strictEqual(requested.length, 2);
+});
+
+test('the default season is the newest one that has started', async (t) => {
+  const thisYear = new Date().getUTCFullYear();
+
+  async function seasonsWith(seasons) {
+    const server = createApp({ dbPath: ':memory:', jolpica: async () => seasonList(...seasons) }).listen(0);
+    await new Promise(resolve => server.once('listening', resolve));
+    t.after(() => server.close());
+    return (await fetch(`http://localhost:${server.address().port}/api/seasons`)).json();
+  }
+
+  const nextCalendarOut = await seasonsWith([thisYear - 1, thisYear, thisYear + 1]);
+  assert.strictEqual(nextCalendarOut.current, String(thisYear));
+  assert.deepStrictEqual(nextCalendarOut.seasons, [thisYear + 1, thisYear, thisYear - 1].map(String));
+
+  const notYetPublished = await seasonsWith([thisYear - 2, thisYear - 1]);
+  assert.strictEqual(notYetPublished.current, String(thisYear - 1));
 });
 
 test('favourite team can be set, read back, cleared, and needs a session', async (t) => {
@@ -264,12 +298,14 @@ function raceStartedHoursAgo(round, hours) {
   return { round, date, time };
 }
 
-async function startRaceServer(t, { races, standingsRound, resultRounds = [] }) {
+async function startRaceServer(t, { races, standingsRound, constructorStandingsRound = standingsRound, resultRounds = [] }) {
   const jolpica = async (endpoint) => {
-    if (endpoint === '/2026.json') return { MRData: { RaceTable: { Races: races } } };
+    if (endpoint.startsWith('/seasons.json')) return seasonList(1950, 2026);
+    if (/^\/\d{4}\.json$/.test(endpoint)) return { MRData: { RaceTable: { Races: races } } };
 
     if (endpoint.includes('Standings')) {
-      return { MRData: { StandingsTable: { StandingsLists: [{ round: standingsRound }] } } };
+      const round = endpoint.includes('constructor') ? constructorStandingsRound : standingsRound;
+      return { MRData: { StandingsTable: { StandingsLists: round ? [{ round }] : [] } } };
     }
 
     const round = endpoint.split('/')[2];
@@ -304,6 +340,11 @@ test('next race reports the season as over once the last race has finished', asy
   const final = await (await startRaceServer(t, { races, standingsRound: '2' }))('/next-race');
   assert.strictEqual(final.data.seasonOver, true);
   assert.strictEqual(final.data.standingsFinal, true);
+
+  // Before 1958 there were no constructor standings to wait for.
+  const early = await startRaceServer(t, { races, standingsRound: '2', constructorStandingsRound: null });
+  assert.strictEqual((await early('/next-race?season=1950')).data.standingsFinal, true);
+  assert.strictEqual((await early('/next-race?season=2026')).data.standingsFinal, false);
 
   const noSchedule = await (await startRaceServer(t, { races: [] }))('/next-race');
   assert.strictEqual(noSchedule.status, 404);

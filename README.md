@@ -14,6 +14,7 @@ Vormel2026 was built from the ground up as a two-part application: an Express ba
 - **Session results** — race, qualifying (Q1/Q2/Q3), and sprint results, with honest "not tracked" messaging for sessions the API doesn't cover (practice, sprint qualifying)
 - **Championship podium** — current top 3 drivers, styled as a real podium
 - **Full standings** — drivers and constructors, with team-colored rows
+- **Every season since 1950** — pick a season to see its calendar, results, standings and champions
 - **Your own timezone** — race and session times are converted to the visitor's local time
 - **Season finale** — once the last race is run, the countdown makes way for the champions
 - **Favourites and dashboard** — logged-in users can star a driver and a team, and follow their position, points gap and last race at the top of the page
@@ -64,8 +65,11 @@ npm run dev
 
 ## API endpoints
 
+The data endpoints take an optional `?season=YYYY` (1950 onwards). Without it they use the current season: the newest one that has started.
+
 | Endpoint | Description |
 |---|---|
+| `GET /api/seasons` | All seasons, newest first, and which one is current |
 | `GET /api/schedule` | Full season schedule |
 | `GET /api/next-race` | Next upcoming race, calculated from current date (404 with `seasonOver: true` after the last race) |
 | `GET /api/latest-results` | Results of the most recent race |

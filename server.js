@@ -16,6 +16,11 @@ const COOKIE_SECURE = process.env.COOKIE_SECURE === 'true';
 const CACHE_TTL_MS = Number(process.env.CACHE_TTL_SECONDS || 300) * 1000;
 const CACHE_MAX_ENTRIES = 200;
 const RACE_DURATION_MS = 3 * 60 * 60 * 1000;
+// Formula 1 started in 1950; the constructors' championship in 1958.
+const SEASON_PATTERN = /^(19[5-9]\d|20\d\d)$/;
+const FIRST_CONSTRUCTORS_SEASON = 1958;
+// Jolpica returns 30 rows by default; early seasons have more drivers than that.
+const ALL_ROWS = '?limit=100';
 const USER_AGENT = 'Vormel2026 (+https://github.com/KristoferTooding1/Vormel2026)';
 
 async function fetchJolpica(endpoint, { baseUrl = JOLPICA_BASE, fetchImpl = fetch } = {}) {
@@ -99,17 +104,38 @@ function createApp({ dbPath = DB_PATH, jolpica = createJolpicaClient() } = {}) {
     const auth = createAuth({ dbPath, secureCookies: COOKIE_SECURE });
 
     // Jolpica publishes the last race some time after it ends, so the championship leaders
-    // are only confirmed champions once both standings include that round.
-    async function standingsIncludeRound(round) {
+    // are only confirmed champions once the standings include that round.
+    async function standingsIncludeRound(season, round) {
         try {
-            const standings = await Promise.all([
-                jolpica('/2026/driverStandings.json'),
-                jolpica('/2026/constructorStandings.json'),
+            const [drivers, constructors] = await Promise.all([
+                jolpica(`/${season}/driverStandings.json${ALL_ROWS}`),
+                jolpica(`/${season}/constructorStandings.json${ALL_ROWS}`),
             ]);
-            return standings.every(data => data.MRData.StandingsTable.StandingsLists[0]?.round === round);
+            const includesRound = data => data.MRData.StandingsTable.StandingsLists[0]?.round === round;
+            return includesRound(drivers)
+                && (includesRound(constructors) || Number(season) < FIRST_CONSTRUCTORS_SEASON);
         } catch (error) {
             console.error('Final standings check failed:', error);
             return false;
+        }
+    }
+
+    // All seasons Jolpica has, oldest first. Jolpica adds a season once its calendar is published.
+    async function listSeasons() {
+        const data = await jolpica('/seasons.json?limit=100');
+        return data.MRData.SeasonTable.Seasons.map(season => season.season);
+    }
+
+    // The newest season that has started, so a season stays the default until the next one
+    // begins, even after the next calendar is published.
+    async function defaultSeason() {
+        const thisYear = String(new Date().getUTCFullYear());
+        try {
+            const seasons = await listSeasons();
+            return seasons.filter(season => season <= thisYear).at(-1) ?? seasons.at(-1) ?? thisYear;
+        } catch (error) {
+            console.error('Season list fetch failed:', error);
+            return thisYear;
         }
     }
 
@@ -130,9 +156,35 @@ function createApp({ dbPath = DB_PATH, jolpica = createJolpicaClient() } = {}) {
         res.json({ status: 'ok', uptime: process.uptime() });
     });
 
+    // Every data endpoint below takes an optional ?season=YYYY and defaults to the current season.
+    // The season goes into the upstream URL (and the cache key), so it is validated first.
+    app.use('/api', async (req, res, next) => {
+        const { season } = req.query;
+
+        if (season === undefined) {
+            req.season = await defaultSeason();
+        } else if (typeof season === 'string' && SEASON_PATTERN.test(season)) {
+            req.season = season;
+        } else {
+            return res.status(400).json({ error: 'Season must be a year from 1950 onwards.' });
+        }
+
+        next();
+    });
+
+    app.get('/api/seasons', async (req, res) => {
+        try {
+            const seasons = await listSeasons();
+            res.json({ seasons: seasons.reverse(), current: await defaultSeason() });
+        } catch (error) {
+            console.error('Seasons fetch failed:', error);
+            res.status(502).json({ error: 'Unable to load the list of seasons right now.' });
+        }
+    });
+
     app.get('/api/schedule', async (req, res) => {
         try {
-            const data = await jolpica('/2026.json');
+            const data = await jolpica(`/${req.season}.json`);
             res.json(data.MRData.RaceTable.Races);
         } catch (error) {
             console.error('Schedule fetch failed:', error);
@@ -142,7 +194,7 @@ function createApp({ dbPath = DB_PATH, jolpica = createJolpicaClient() } = {}) {
 
     app.get('/api/next-race', async (req, res) => {
         try {
-            const data = await jolpica('/2026.json');
+            const data = await jolpica(`/${req.season}.json`);
             const races = data.MRData.RaceTable.Races;
             const now = Date.now();
             const nextRace = races.find(race => raceEnd(race) >= now);
@@ -152,7 +204,7 @@ function createApp({ dbPath = DB_PATH, jolpica = createJolpicaClient() } = {}) {
                 return res.status(404).json({
                     error: seasonOver ? 'The season is over.' : 'No upcoming races found.',
                     seasonOver,
-                    standingsFinal: seasonOver && await standingsIncludeRound(races.at(-1).round),
+                    standingsFinal: seasonOver && await standingsIncludeRound(req.season, races.at(-1).round),
                 });
             }
 
@@ -166,13 +218,13 @@ function createApp({ dbPath = DB_PATH, jolpica = createJolpicaClient() } = {}) {
     // The most recent race with published results.
     app.get('/api/latest-results', async (req, res) => {
         try {
-            const data = await jolpica('/2026.json');
+            const data = await jolpica(`/${req.season}.json`);
             const now = Date.now();
             // Results can lag behind the race, so fall back to the rounds before it.
             const started = data.MRData.RaceTable.Races.filter(race => raceStart(race) <= now);
 
             for (const { round } of started.reverse().slice(0, 3)) {
-                const results = await jolpica(`/2026/${round}/results.json`);
+                const results = await jolpica(`/${req.season}/${round}/results.json${ALL_ROWS}`);
                 const race = results.MRData.RaceTable.Races[0];
                 if (race) return res.json(race);
             }
@@ -188,7 +240,7 @@ function createApp({ dbPath = DB_PATH, jolpica = createJolpicaClient() } = {}) {
         const { round } = req.params;
 
         try {
-            const data = await jolpica(`/2026/${round}/results.json`);
+            const data = await jolpica(`/${req.season}/${round}/results.json${ALL_ROWS}`);
             const race = data.MRData.RaceTable.Races[0];
 
             if (!race) {
@@ -206,7 +258,7 @@ function createApp({ dbPath = DB_PATH, jolpica = createJolpicaClient() } = {}) {
         const { round } = req.params;
 
         try {
-            const data = await jolpica(`/2026/${round}/qualifying.json`);
+            const data = await jolpica(`/${req.season}/${round}/qualifying.json${ALL_ROWS}`);
             const race = data.MRData.RaceTable.Races[0];
 
             if (!race) {
@@ -224,7 +276,7 @@ function createApp({ dbPath = DB_PATH, jolpica = createJolpicaClient() } = {}) {
         const { round } = req.params;
 
         try {
-            const data = await jolpica(`/2026/${round}/sprint.json`);
+            const data = await jolpica(`/${req.season}/${round}/sprint.json${ALL_ROWS}`);
             const race = data.MRData.RaceTable.Races[0];
 
             if (!race) {
@@ -240,7 +292,7 @@ function createApp({ dbPath = DB_PATH, jolpica = createJolpicaClient() } = {}) {
 
     app.get('/api/driver-standings', async (req, res) => {
         try {
-            const data = await jolpica('/2026/driverStandings.json');
+            const data = await jolpica(`/${req.season}/driverStandings.json${ALL_ROWS}`);
             const standings = data.MRData.StandingsTable.StandingsLists[0];
 
             if (!standings) {
@@ -256,7 +308,7 @@ function createApp({ dbPath = DB_PATH, jolpica = createJolpicaClient() } = {}) {
 
     app.get('/api/constructor-standings', async (req, res) => {
         try {
-            const data = await jolpica('/2026/constructorStandings.json');
+            const data = await jolpica(`/${req.season}/constructorStandings.json${ALL_ROWS}`);
             const standings = data.MRData.StandingsTable.StandingsLists[0];
 
             if (!standings) {
